@@ -30,7 +30,7 @@ async function startServer() {
       broadcastUpdate('sheet-data-changed');
     }
     cachedDataHash = hash;
-    return payload;
+    return { ...payload, dataHash: hash };
   };
 
   // API: Get parsed dashboard data from configured Google Apps Script API URL (supports ?month=YYYY-MM)

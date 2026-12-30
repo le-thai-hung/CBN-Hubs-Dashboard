@@ -77,6 +77,7 @@ export interface DashboardPayload {
   availableMonths?: string[];
   lastUpdated: string;
   sourceUrl: string;
+  dataHash?: string;
 }
 
 /**

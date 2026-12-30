@@ -3,6 +3,7 @@ import { RefreshCw, CheckCircle2, AlertCircle, Calendar } from 'lucide-react';
 import { VietnamMap } from './components/VietnamMap';
 import { HubDetailsPanel } from './components/HubDetailsPanel';
 import { ContentModal } from './components/ContentModal';
+import { EXCEL_POLL_INTERVAL_MS } from './config/excelSource';
 import {
   PROJECT_NAMES,
   type DashboardPayload,
@@ -21,6 +22,7 @@ export default function App() {
   const [selectedMonth, setSelectedMonth] = useState<string>('');
   const selectedMonthRef = React.useRef<string>('');
   selectedMonthRef.current = selectedMonth;
+  const lastDataHashRef = React.useRef<string>('');
 
   const [popupState, setPopupState] = useState<{
     open: boolean;
@@ -44,17 +46,54 @@ export default function App() {
   }, []);
 
   const fetchHubs = useCallback(
-    async (mode: 'initial' | 'manual' | 'auto' = 'initial', monthOverride?: string) => {
+    async (
+      mode: 'initial' | 'manual' | 'auto' | 'poll' = 'initial',
+      monthOverride?: string,
+    ) => {
       if (mode === 'manual') setRefreshing(true);
       try {
         const targetMonth = monthOverride !== undefined ? monthOverride : selectedMonthRef.current;
         const query = targetMonth ? `?month=${encodeURIComponent(targetMonth)}` : '';
         const res = await fetch(`/api/hubs${query}`, { cache: 'no-store' });
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          const text = await res.text();
+          throw new Error(
+            res.status === 404
+              ? 'Không tìm thấy endpoint /api/hubs trên máy chủ (HTTP 404).'
+              : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${res.status}): ${text.slice(0, 120)}`,
+          );
+        }
+
         const json = await res.json();
         if (!res.ok) {
           throw new Error(json?.error || 'Không thể tải dữ liệu từ API Google Apps Script.');
         }
+
         const parsed = json as DashboardPayload;
+        const nextHash = parsed.dataHash || '';
+        const prevHash = lastDataHashRef.current;
+
+        if (mode === 'poll') {
+          // Only update UI & show toast when Google Sheet data actually changes
+          if (!nextHash || nextHash === prevHash) {
+            return;
+          }
+          lastDataHashRef.current = nextHash;
+          setPayload(parsed);
+          if (parsed.month && (!targetMonth || targetMonth !== parsed.month)) {
+            selectedMonthRef.current = parsed.month;
+            setSelectedMonth(parsed.month);
+          }
+          setError(null);
+          showToast('success', 'Đã cập nhật dữ liệu.');
+          return;
+        }
+
+        if (nextHash) {
+          lastDataHashRef.current = nextHash;
+        }
         setPayload(parsed);
         if (parsed.month && (!targetMonth || targetMonth !== parsed.month)) {
           selectedMonthRef.current = parsed.month;
@@ -65,6 +104,10 @@ export default function App() {
           showToast('success', 'Đã cập nhật dữ liệu.');
         }
       } catch (err) {
+        if (mode === 'poll') {
+          // Ignore transient network errors during background poll
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Lỗi kết nối máy chủ.';
         if (mode === 'initial') {
           setError(msg);
@@ -82,14 +125,47 @@ export default function App() {
   useEffect(() => {
     fetchHubs('initial');
 
+    let pollTimer: number | undefined;
+    let sseConnected = false;
+
+    const startPolling = () => {
+      if (pollTimer !== undefined) return;
+      pollTimer = window.setInterval(() => {
+        fetchHubs('poll');
+      }, EXCEL_POLL_INTERVAL_MS);
+    };
+
+    const stopPolling = () => {
+      if (pollTimer !== undefined) {
+        window.clearInterval(pollTimer);
+        pollTimer = undefined;
+      }
+    };
+
     const evtSource = new EventSource('/api/hubs/events');
+
+    evtSource.addEventListener('connected', () => {
+      sseConnected = true;
+      stopPolling();
+    });
+
     evtSource.addEventListener('data-updated', () => {
       fetchHubs('auto');
       showToast('success', 'Đã cập nhật dữ liệu.');
     });
 
+    evtSource.onerror = () => {
+      // On serverless hosts (e.g. Vercel), /api/hubs/events is unavailable.
+      // Close EventSource to avoid repeated 404 console errors and fall back to hash-checked polling.
+      if (!sseConnected) {
+        evtSource.close();
+        startPolling();
+      }
+    };
+
     return () => {
       evtSource.close();
+      stopPolling();
     };
   }, [fetchHubs, showToast]);
 
