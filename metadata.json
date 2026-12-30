@@ -1,0 +1,6 @@
+{
+  "name": "Vietnam Hubs Dashboard",
+  "description": "Dashboard theo dõi tình hình hoạt động của các hội thánh (hub) tại Việt Nam với dữ liệu đồng bộ tự động từ file google sheet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
